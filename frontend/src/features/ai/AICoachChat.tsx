@@ -42,6 +42,15 @@ export default function AICoachChat() {
   const queryClient = useQueryClient();
   const { user } = useAuthStore();
 
+  const { data: profile } = useQuery({
+    queryKey: ['profile'],
+    queryFn: async () => {
+      const res = await api.get('/profile');
+      return res.data;
+    },
+    retry: false
+  });
+
   const { data: convHistory } = useQuery({
     queryKey: ['ai-conversations'],
     queryFn: async () => {
@@ -313,7 +322,7 @@ export default function AICoachChat() {
           {messages.length === 0 && !chatMutation.isPending && (
             <div className="h-full flex flex-col items-center justify-center text-center text-stone">
               <Bot className="w-16 h-16 text-forest/20 mb-4" />
-              <p className="text-lg font-medium text-forest mb-2">Hello, {user?.email?.split('@')[0] || 'there'}!</p>
+              <p className="text-lg font-medium text-forest mb-2">Hello, {profile?.name || user?.email?.split('@')[0] || 'there'}!</p>
               <p className="max-w-md text-sm">I have access to your fitness goals, dietary preferences, and macro targets. How can I help you today?</p>
               
               <div className="mt-8 flex flex-wrap gap-2 justify-center max-w-lg">

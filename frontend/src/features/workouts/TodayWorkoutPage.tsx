@@ -30,7 +30,9 @@ export default function TodayWorkoutPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['today-workout'] });
+      queryClient.invalidateQueries({ queryKey: ['workout-plans'] });
       queryClient.invalidateQueries({ queryKey: ['workouts'] });
+      queryClient.invalidateQueries({ queryKey: ['weekly-summary'] });
     }
   });
 
@@ -124,6 +126,7 @@ export default function TodayWorkoutPage() {
 
       <ExerciseGuidanceModal 
         exercise={selectedExercise} 
+        workoutFocus={plan?.focus}
         onClose={() => setSelectedExercise(null)} 
       />
     </div>

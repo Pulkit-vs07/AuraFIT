@@ -39,7 +39,13 @@ export default function LoginPage() {
       
       navigate('/dashboard');
     } catch (err: any) {
-      setServerError(err.response?.data?.detail || 'An error occurred during login');
+      const detail = err.response?.data?.detail;
+      const message = Array.isArray(detail)
+        ? detail.map((d: any) => d?.msg || 'Validation error').join(', ')
+        : typeof detail === 'string'
+        ? detail
+        : 'An error occurred during login';
+      setServerError(message);
     }
   };
 

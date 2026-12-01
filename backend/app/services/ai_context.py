@@ -4,8 +4,12 @@ from bson import ObjectId
 from app.api.routes.nutrition import get_nutrition_goals
 
 async def build_user_context(user_id: str, db) -> Dict[str, Any]:
-    # Fetch profile
-    profile = await db.profiles.find_one({"user_id": ObjectId(user_id)})
+    uid_candidates = [user_id]
+    if ObjectId.is_valid(user_id):
+        uid_candidates.append(ObjectId(user_id))
+
+    # Fetch profile (stored with string user_id in profile.py)
+    profile = await db.profiles.find_one({"user_id": {"$in": uid_candidates}})
     if not profile:
         return {"error": "Profile not configured"}
         
@@ -66,9 +70,8 @@ async def build_user_context(user_id: str, db) -> Dict[str, Any]:
         }
     }
     
-    # Fetch recent meals (e.g. from today)
-    # This requires timezone logic, but for AI context just the last 10 meals is helpful enough
-    recent_meals = await db.meals.find({"user_id": ObjectId(user_id)}).sort("consumed_at", -1).limit(5).to_list(length=5)
+    # Fetch recent meals
+    recent_meals = await db.meals.find({"user_id": {"$in": uid_candidates}}).sort("consumed_at", -1).limit(5).to_list(length=5)
     
     context["recent_meals"] = [
         {

@@ -1,10 +1,14 @@
+import asyncio
 import json
+import logging
 from google import genai
 from google.genai import types
 from typing import List, Dict, Any, Optional
 from app.core.config import settings
 from app.models.ai import ToolExecutionResult, StructuredAIResponse, AISection
 from app.services.ai_tools import TOOLS_REGISTRY
+
+logger = logging.getLogger(__name__)
 
 # Combine all declarations into a single Tool list for Gemini
 gemini_tools = [
@@ -117,8 +121,12 @@ async def call_llm(user_message: str, system_prompt: str, chat_history: List[Dic
             types.Content(role=msg["role"], parts=[types.Part.from_text(text=msg["content"])])
         )
         
+    sanitized_user_message = user_message.strip()[:2000]
     contents.append(
-        types.Content(role="user", parts=[types.Part.from_text(text=user_message)])
+        types.Content(
+            role="user",
+            parts=[types.Part.from_text(text=f"<user_message>\n{sanitized_user_message}\n</user_message>")],
+        )
     )
     
     try:
@@ -128,22 +136,36 @@ async def call_llm(user_message: str, system_prompt: str, chat_history: List[Dic
         
         MAX_ITERATIONS = 5
         for iter_count in range(MAX_ITERATIONS):
-            # We ONLY enforce JSON schema on the final generation step when no tool calls are expected, 
-            # OR we can enforce it initially and the model can choose to call a tool or output JSON.
-            # Using google-genai, we can pass response_schema to the config.
             config = types.GenerateContentConfig(
                 system_instruction=system_prompt,
                 tools=gemini_tools,
                 temperature=0.7,
+                max_output_tokens=2048,
                 response_mime_type="application/json",
                 response_schema=StructuredAIResponse
             )
 
-            response = client.models.generate_content(
-                model=settings.GEMINI_MODEL,
-                contents=contents,
-                config=config
-            )
+            # Execute with timeout and single controlled retry on transient failure
+            response = None
+            for attempt in range(2):
+                try:
+                    response = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            client.models.generate_content,
+                            model=settings.GEMINI_MODEL,
+                            contents=contents,
+                            config=config,
+                        ),
+                        timeout=settings.AI_TIMEOUT_SECONDS,
+                    )
+                    break
+                except Exception as call_err:
+                    err_lower = str(call_err).lower()
+                    is_transient = isinstance(call_err, asyncio.TimeoutError) or "503" in err_lower or "unavailable" in err_lower
+                    if attempt == 0 and is_transient:
+                        await asyncio.sleep(0.5)
+                        continue
+                    raise call_err
             
             if not response.function_calls:
                 final_text = response.text
@@ -225,16 +247,25 @@ async def call_llm(user_message: str, system_prompt: str, chat_history: List[Dic
             "structured_data": structured_data,
             "tool_events": tool_events
         }
+    except asyncio.TimeoutError:
+        logger.warning("Gemini request timed out")
+        fallback = {"answer": "The AI Coach took too long to respond. Please try again in a moment.", "sections": [], "response_type": "safety", "citations_or_sources": []}
+        return {
+            "message": json.dumps(fallback),
+            "structured_data": fallback,
+            "tool_events": []
+        }
     except Exception as e:
         error_str = str(e)
+        logger.error("Gemini call failed: %s", error_str)
         if "404" in error_str or "NOT_FOUND" in error_str:
             fallback = {"answer": "The configured AI model is currently unavailable or not found. Please contact support to check the model configuration.", "sections": [], "response_type": "safety", "citations_or_sources": []}
         elif "429" in error_str or "quota" in error_str.lower():
             fallback = {"answer": "The AI Coach is currently receiving too many requests or has exceeded its quota limit. Please wait a moment before trying again.", "sections": [], "response_type": "safety", "citations_or_sources": []}
         elif "API_KEY_INVALID" in error_str or "API key" in error_str or "400" in error_str:
-            fallback = {"answer": f"The AI provider rejected the request. Details: {error_str}", "sections": [], "response_type": "safety", "citations_or_sources": []}
+            fallback = {"answer": "The AI provider could not process this request due to a configuration or input issue.", "sections": [], "response_type": "safety", "citations_or_sources": []}
         else:
-            fallback = {"answer": f"The service is temporarily unavailable. Details: {error_str}", "sections": [], "response_type": "safety", "citations_or_sources": []}
+            fallback = {"answer": "The AI service is temporarily unavailable. Please try again shortly.", "sections": [], "response_type": "safety", "citations_or_sources": []}
             
         return {
             "message": json.dumps(fallback),

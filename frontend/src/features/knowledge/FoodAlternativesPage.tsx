@@ -1,25 +1,29 @@
-﻿import { useState } from 'react';
+﻿import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../../lib/axios';
 import { Search, Bot, AlertCircle, RefreshCw } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 
 export default function FoodAlternativesPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const [query, setQuery] = useState('');
+  const location = useLocation();
+  const swapContext = location.state as { mealName?: string; date?: string; planId?: string; mealIndex?: number } | null;
+  const [query, setQuery] = useState(swapContext?.mealName || '');
   
-  // To allow swapping, let's fetch today's planned meals
-  const today = new Date().toISOString().split('T')[0];
+  // To allow swapping, fetch the target date's planned meals (default to today)
+  const targetDate = swapContext?.date || new Date().toLocaleDateString('en-CA');
   const { data: mealPlans } = useQuery({
-    queryKey: ['meal-plans', today, today],
+    queryKey: ['meal-plans', targetDate, targetDate],
     queryFn: async () => {
-      const res = await api.get(`/plans/meals?start_date=${today}&end_date=${today}`);
+      const res = await api.get(`/plans/meals?start_date=${targetDate}&end_date=${targetDate}`);
       return res.data;
     }
   });
   
-  const todayPlan = mealPlans && mealPlans.length > 0 ? mealPlans[0] : null;
+  const todayPlan = (swapContext?.planId
+    ? mealPlans?.find((p: any) => p.id === swapContext.planId)
+    : null) || (mealPlans && mealPlans.length > 0 ? mealPlans[0] : null);
 
   const alternativesMutation = useMutation({
     mutationFn: async (foodName: string) => {
@@ -29,6 +33,14 @@ export default function FoodAlternativesPage() {
       return res.data;
     }
   });
+
+  useEffect(() => {
+    if (swapContext?.mealName) {
+      setQuery(swapContext.mealName);
+      alternativesMutation.mutate(swapContext.mealName);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [swapContext?.mealName]);
 
   const swapMutation = useMutation({
     mutationFn: async ({ planId, oldMealIndex, newMeal }: { planId: string, oldMealIndex: number, newMeal: any }) => {
@@ -62,8 +74,11 @@ export default function FoodAlternativesPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['meal-plans'] });
-      alert("Meal successfully swapped and nutrition recalculated!");
-      navigate('/meal-planner');
+      queryClient.invalidateQueries({ queryKey: ['planned-meals'] });
+      queryClient.invalidateQueries({ queryKey: ['meals'] });
+      queryClient.invalidateQueries({ queryKey: ['daily-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['today-meals'] });
+      navigate('/meal-planner', { state: { swapped: true } });
     }
   });
 
@@ -158,8 +173,10 @@ export default function FoodAlternativesPage() {
               </h3>
               
               {alternativesMutation.data.map((alt: any, idx: number) => {
-                // Check if this matches a meal in our today plan so we can swap it
-                const matchedMealIndex = todayPlan?.meals.findIndex((m: any) => m.meal_name === query);
+                // Check if this matches a meal in our target plan so we can swap it
+                const matchedMealIndex = (swapContext?.mealIndex !== undefined && todayPlan?.meals[swapContext.mealIndex]?.meal_name === query)
+                  ? swapContext.mealIndex
+                  : todayPlan?.meals.findIndex((m: any) => m.meal_name === query);
                 const canSwap = todayPlan && matchedMealIndex !== -1 && matchedMealIndex !== undefined;
 
                 return (

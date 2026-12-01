@@ -3,6 +3,8 @@ from typing import List
 from bson import ObjectId
 from app.db.mongodb import get_database
 from app.api.dependencies import get_current_user
+from app.core.config import settings
+from app.core.rate_limit import rate_limiter
 from app.models.ai import ChatRequest, ChatResponse, AIConversation
 from app.services.ai_context import build_user_context
 from app.services.ai_prompts import get_system_prompt
@@ -18,6 +20,11 @@ async def chat_with_ai(
     db=Depends(get_database)
 ):
     user_id = str(current_user["_id"])
+    rate_limiter.check(
+        f"ai:{user_id}",
+        max_requests=settings.AI_RATE_LIMIT_PER_MINUTE,
+        detail="AI Coach rate limit exceeded. Please wait a minute before sending more messages.",
+    )
     
     # 1. Load context
     user_context = await build_user_context(user_id, db)
@@ -93,6 +100,11 @@ async def get_conversations(
     db=Depends(get_database)
 ):
     user_id = str(current_user["_id"])
+    rate_limiter.check(
+        f"ai:{user_id}",
+        max_requests=settings.AI_RATE_LIMIT_PER_MINUTE,
+        detail="AI Coach rate limit exceeded. Please wait a minute before sending more messages.",
+    )
     cursor = db.ai_conversations.find({"user_id": user_id}).sort("updated_at", -1)
     convs = await cursor.to_list(length=50)
     
@@ -112,6 +124,11 @@ async def get_conversation(
     db=Depends(get_database)
 ):
     user_id = str(current_user["_id"])
+    rate_limiter.check(
+        f"ai:{user_id}",
+        max_requests=settings.AI_RATE_LIMIT_PER_MINUTE,
+        detail="AI Coach rate limit exceeded. Please wait a minute before sending more messages.",
+    )
     if not ObjectId.is_valid(conversation_id):
         raise HTTPException(status_code=400, detail="Invalid ID")
         
@@ -131,6 +148,11 @@ async def delete_conversation(
     db=Depends(get_database)
 ):
     user_id = str(current_user["_id"])
+    rate_limiter.check(
+        f"ai:{user_id}",
+        max_requests=settings.AI_RATE_LIMIT_PER_MINUTE,
+        detail="AI Coach rate limit exceeded. Please wait a minute before sending more messages.",
+    )
     if not ObjectId.is_valid(conversation_id):
         raise HTTPException(status_code=400, detail="Invalid ID")
         

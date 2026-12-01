@@ -4,13 +4,15 @@ from datetime import datetime
 from app.db.mongodb import get_database
 from app.api.dependencies import get_current_user
 from app.core.config import settings
+from app.core.rate_limit import rate_limiter
 from app.models.domain import (
     MealPlanUpdate, MealPlanResponse,
     WorkoutPlanUpdate, WorkoutPlanResponse,
     FitnessPlanStrategyUpdate, FitnessPlanStrategyResponse
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from bson import ObjectId
+import asyncio
 import json
 import logging
 from google import genai
@@ -19,7 +21,15 @@ from google.genai import types
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+def validate_object_id(id_str: str, label: str = "Plan ID") -> ObjectId:
+    if not ObjectId.is_valid(id_str):
+        raise HTTPException(status_code=400, detail=f"Invalid {label} format")
+    return ObjectId(id_str)
+
 def handle_ai_error(e: Exception, context_msg: str):
+    if isinstance(e, asyncio.TimeoutError):
+        logger.warning(f"{context_msg}: Gemini request timed out")
+        raise HTTPException(status_code=504, detail="AI generation timed out. Please try again.")
     error_str = str(e)
     logger.error(f"{context_msg}: {error_str}")
     if "404" in error_str or "NOT_FOUND" in error_str:
@@ -30,6 +40,34 @@ def handle_ai_error(e: Exception, context_msg: str):
         raise HTTPException(status_code=500, detail="AI generation failed due to a provider configuration issue.")
     else:
         raise HTTPException(status_code=500, detail="Failed to generate at this time. Please try again.")
+
+async def call_gemini_json(prompt: str, context_msg: str):
+    if not settings.GEMINI_API_KEY or settings.GEMINI_API_KEY in ("your_gemini_api_key_here", "replace_with_new_rotated_key"):
+        raise HTTPException(status_code=503, detail="AI provider is not configured.")
+    client = genai.Client(api_key=settings.GEMINI_API_KEY)
+    config = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        max_output_tokens=2048,
+    )
+    for attempt in range(2):
+        try:
+            res = await asyncio.wait_for(
+                asyncio.to_thread(
+                    client.models.generate_content,
+                    model=settings.GEMINI_MODEL,
+                    contents=prompt,
+                    config=config,
+                ),
+                timeout=settings.AI_TIMEOUT_SECONDS,
+            )
+            return json.loads(res.text)
+        except Exception as e:
+            err_lower = str(e).lower()
+            is_transient = isinstance(e, asyncio.TimeoutError) or "503" in err_lower or "unavailable" in err_lower
+            if attempt == 0 and is_transient:
+                await asyncio.sleep(0.5)
+                continue
+            handle_ai_error(e, context_msg)
 
 # -------------------------------------
 # FITNESS STRATEGY PLAN
@@ -48,6 +86,7 @@ async def get_fitness_strategy(current_user: dict = Depends(get_current_user), d
 
 @router.post("/strategy/generate", response_model=FitnessPlanStrategyResponse)
 async def generate_fitness_strategy(current_user: dict = Depends(get_current_user), db = Depends(get_database)):
+    rate_limiter.check(f"ai:{str(current_user['_id'])}", max_requests=settings.AI_RATE_LIMIT_PER_MINUTE, detail="AI rate limit exceeded. Please wait.")
     profile = await db.profiles.find_one({"user_id": str(current_user["_id"])})
     if not profile:
         raise HTTPException(status_code=400, detail="Profile required to generate plan")
@@ -75,16 +114,7 @@ async def generate_fitness_strategy(current_user: dict = Depends(get_current_use
     }}
     """
     
-    try:
-        client = genai.Client(api_key=settings.GEMINI_API_KEY)
-        response = client.models.generate_content(
-            model=settings.GEMINI_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json")
-        )
-        data = json.loads(response.text)
-    except Exception as e:
-        handle_ai_error(e, "Strategy Gen")
+    data = await call_gemini_json(prompt, "Strategy Gen")
         
     plan_dict = {
         "user_id": str(current_user["_id"]),
@@ -102,11 +132,12 @@ async def generate_fitness_strategy(current_user: dict = Depends(get_current_use
 
 @router.patch("/strategy/{plan_id}", response_model=FitnessPlanStrategyResponse)
 async def update_fitness_strategy(plan_id: str, update: FitnessPlanStrategyUpdate, current_user: dict = Depends(get_current_user), db = Depends(get_database)):
+    oid = validate_object_id(plan_id, "strategy plan ID")
     update_data = {k: v for k, v in update.dict().items() if v is not None}
     update_data["updated_at"] = datetime.utcnow()
     
     result = await db.fitness_plans.find_one_and_update(
-        {"_id": ObjectId(plan_id), "user_id": str(current_user["_id"])},
+        {"_id": oid, "user_id": str(current_user["_id"])},
         {"$set": update_data},
         return_document=True
     )
@@ -133,8 +164,11 @@ async def get_workout_plans(start_date: str = None, end_date: str = None, curren
 
 @router.get("/workouts/today", response_model=WorkoutPlanResponse)
 async def get_today_workout_plan(current_user: dict = Depends(get_current_user), db = Depends(get_database)):
-    today = datetime.utcnow().date().isoformat()
-    plan = await db.workout_plans.find_one({"user_id": str(current_user["_id"]), "date": today, "status": {"$in": ["generated", "accepted"]}})
+    today = datetime.now().date().isoformat()
+    plan = await db.workout_plans.find_one(
+        {"user_id": str(current_user["_id"]), "date": today, "status": {"$in": ["generated", "accepted", "completed"]}},
+        sort=[("created_at", -1)]
+    )
     if not plan:
         raise HTTPException(status_code=404, detail="No workout scheduled for today")
     plan["id"] = str(plan["_id"])
@@ -142,6 +176,7 @@ async def get_today_workout_plan(current_user: dict = Depends(get_current_user),
 
 @router.post("/workouts/generate", response_model=WorkoutPlanResponse)
 async def generate_workout_plan(target_date: str, current_user: dict = Depends(get_current_user), db = Depends(get_database)):
+    rate_limiter.check(f"ai:{str(current_user['_id'])}", max_requests=settings.AI_RATE_LIMIT_PER_MINUTE, detail="AI rate limit exceeded. Please wait.")
     profile = await db.profiles.find_one({"user_id": str(current_user["_id"])})
     if not profile:
         raise HTTPException(status_code=400, detail="Profile required to generate workout plan")
@@ -154,7 +189,7 @@ async def generate_workout_plan(target_date: str, current_user: dict = Depends(g
     if missing_fields:
         raise HTTPException(status_code=422, detail=f"Please update your profile. Missing: {', '.join(missing_fields)}")
         
-        prompt = f"""
+    prompt = f"""
     Generate a workout plan for someone with goal: {profile.get('goal')}.
     Experience level: {profile.get('training_experience')}.
     Ensure the workout is realistic and clearly structured.
@@ -185,16 +220,7 @@ async def generate_workout_plan(target_date: str, current_user: dict = Depends(g
     }}
     """
     
-    try:
-        client = genai.Client(api_key=settings.GEMINI_API_KEY)
-        res = client.models.generate_content(
-            model=settings.GEMINI_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json")
-        )
-        data = json.loads(res.text)
-    except Exception as e:
-        handle_ai_error(e, "Workout Gen")
+    data = await call_gemini_json(prompt, "Workout Gen")
         
     plan = {
         "user_id": str(current_user["_id"]),
@@ -208,17 +234,24 @@ async def generate_workout_plan(target_date: str, current_user: dict = Depends(g
         "updated_at": datetime.utcnow()
     }
     
+    # Replace any existing generated plan for this date so regeneration takes effect immediately
+    await db.workout_plans.delete_many({
+        "user_id": str(current_user["_id"]),
+        "date": target_date,
+        "status": "generated"
+    })
     result = await db.workout_plans.insert_one(plan)
     plan["id"] = str(result.inserted_id)
     return plan
 
 @router.patch("/workouts/{plan_id}", response_model=WorkoutPlanResponse)
 async def update_workout_plan(plan_id: str, update: WorkoutPlanUpdate, current_user: dict = Depends(get_current_user), db = Depends(get_database)):
+    oid = validate_object_id(plan_id, "workout plan ID")
     update_data = {k: v for k, v in update.dict().items() if v is not None}
     update_data["updated_at"] = datetime.utcnow()
     
     result = await db.workout_plans.find_one_and_update(
-        {"_id": ObjectId(plan_id), "user_id": str(current_user["_id"])},
+        {"_id": oid, "user_id": str(current_user["_id"])},
         {"$set": update_data},
         return_document=True
     )
@@ -229,11 +262,12 @@ async def update_workout_plan(plan_id: str, update: WorkoutPlanUpdate, current_u
 
 @router.post("/workouts/{plan_id}/complete")
 async def complete_workout_plan(plan_id: str, current_user: dict = Depends(get_current_user), db = Depends(get_database)):
-    plan = await db.workout_plans.find_one({"_id": ObjectId(plan_id), "user_id": str(current_user["_id"])})
+    oid = validate_object_id(plan_id, "workout plan ID")
+    plan = await db.workout_plans.find_one({"_id": oid, "user_id": str(current_user["_id"])})
     if not plan:
         raise HTTPException(status_code=404, detail="Plan not found")
         
-    await db.workout_plans.update_one({"_id": ObjectId(plan_id)}, {"$set": {"status": "completed", "updated_at": datetime.utcnow()}})
+    await db.workout_plans.update_one({"_id": oid}, {"$set": {"status": "completed", "updated_at": datetime.utcnow()}})
     
     workout_log = {
         "user_id": str(current_user["_id"]),
@@ -276,6 +310,7 @@ async def get_meal_plans(start_date: str = None, end_date: str = None, current_u
 
 @router.post("/meals/generate", response_model=MealPlanResponse)
 async def generate_meal_plan(target_date: str, current_user: dict = Depends(get_current_user), db = Depends(get_database)):
+    rate_limiter.check(f"ai:{str(current_user['_id'])}", max_requests=settings.AI_RATE_LIMIT_PER_MINUTE, detail="AI rate limit exceeded. Please wait.")
     profile = await db.profiles.find_one({"user_id": str(current_user["_id"])})
     if not profile:
         raise HTTPException(status_code=400, detail="Profile required to generate meal plan")
@@ -354,16 +389,7 @@ async def generate_meal_plan(target_date: str, current_user: dict = Depends(get_
     Ensure meal types are strictly 'breakfast', 'lunch', 'dinner', or 'snack'.
     """
     
-    try:
-        client = genai.Client(api_key=settings.GEMINI_API_KEY)
-        res = client.models.generate_content(
-            model=settings.GEMINI_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json")
-        )
-        data = json.loads(res.text)
-    except Exception as e:
-        handle_ai_error(e, "Meal Gen")
+    data = await call_gemini_json(prompt, "Meal Gen")
         
     # Recalculate totals directly from generated meals to ensure honesty
     generated_meals = data.get("meals", [])
@@ -392,17 +418,33 @@ async def generate_meal_plan(target_date: str, current_user: dict = Depends(get_
         "updated_at": datetime.utcnow()
     }
     
+    # Replace any existing generated meal plan for this date so regeneration takes effect immediately
+    await db.meal_plans.delete_many({
+        "user_id": str(current_user["_id"]),
+        "date": target_date,
+        "status": "generated"
+    })
     result = await db.meal_plans.insert_one(plan)
     plan["id"] = str(result.inserted_id)
     return plan
 
 @router.patch("/meals/{plan_id}", response_model=MealPlanResponse)
 async def update_meal_plan(plan_id: str, update: MealPlanUpdate, current_user: dict = Depends(get_current_user), db = Depends(get_database)):
+    oid = validate_object_id(plan_id, "meal plan ID")
     update_data = {k: v for k, v in update.dict().items() if v is not None}
     update_data["updated_at"] = datetime.utcnow()
+
+    # Independently recalculate macro totals from meals so client-supplied totals cannot drift
+    if "meals" in update_data and isinstance(update_data["meals"], list):
+        active_meals = [m for m in update_data["meals"] if m.get("status") != "rejected"]
+        update_data["total_calories"] = int(round(sum(m.get("calories", 0) for m in active_meals)))
+        update_data["total_protein"] = round(sum(m.get("protein", 0) for m in active_meals), 1)
+        update_data["total_carbs"] = round(sum(m.get("carbs", 0) for m in active_meals), 1)
+        update_data["total_fats"] = round(sum(m.get("fats", 0) for m in active_meals), 1)
+        update_data["total_fiber"] = round(sum(m.get("fiber", 0) for m in active_meals), 1)
     
     result = await db.meal_plans.find_one_and_update(
-        {"_id": ObjectId(plan_id), "user_id": str(current_user["_id"])},
+        {"_id": oid, "user_id": str(current_user["_id"])},
         {"$set": update_data},
         return_document=True
     )
@@ -413,13 +455,20 @@ async def update_meal_plan(plan_id: str, update: MealPlanUpdate, current_user: d
 
 @router.post("/meals/{plan_id}/log")
 async def log_meal_plan_to_diary(plan_id: str, current_user: dict = Depends(get_current_user), db = Depends(get_database)):
-    plan = await db.meal_plans.find_one({"_id": ObjectId(plan_id), "user_id": str(current_user["_id"])})
+    oid = validate_object_id(plan_id, "meal plan ID")
+    plan = await db.meal_plans.find_one({"_id": oid, "user_id": str(current_user["_id"])})
     if not plan:
         raise HTTPException(status_code=404, detail="Plan not found")
     
-    await db.meal_plans.update_one({"_id": ObjectId(plan_id)}, {"$set": {"status": "completed", "updated_at": datetime.utcnow()}})
+    await db.meal_plans.update_one({"_id": oid}, {"$set": {"status": "completed", "updated_at": datetime.utcnow()}})
     
     dt = datetime.fromisoformat(plan["date"]) if "T" not in plan["date"] else datetime.fromisoformat(plan["date"].split("T")[0])
+    
+    await db.meals.delete_many({
+        "user_id": str(current_user["_id"]),
+        "consumed_at": dt,
+        "notes": "From Meal Plan"
+    })
     
     docs = []
     for m in plan.get("meals", []):
@@ -429,12 +478,13 @@ async def log_meal_plan_to_diary(plan_id: str, current_user: dict = Depends(get_
                 "meal_type": m.get("meal_type", "snack").lower(),
                 "meal_name": m.get("meal_name", "Planned Meal"),
                 "consumed_at": dt,
-                "serving_size": "1 serving",
+                "serving_size": m.get("serving_size", "1 serving"),
                 "calories": m.get("calories", 0),
                 "protein_grams": m.get("protein", 0),
                 "carbohydrates_grams": m.get("carbs", 0),
                 "fat_grams": m.get("fats", 0),
-                "fiber_grams": 0,
+                "fiber_grams": m.get("fiber", 0),
+                "notes": "From Meal Plan",
                 "created_at": datetime.utcnow(),
                 "updated_at": datetime.utcnow()
             })
@@ -446,8 +496,8 @@ async def log_meal_plan_to_diary(plan_id: str, current_user: dict = Depends(get_
 
 
 class AlternativeRequest(BaseModel):
-    food_name: str
-    target_calories: Optional[int] = None
+    food_name: str = Field(..., min_length=1, max_length=150)
+    target_calories: Optional[int] = Field(None, ge=0, le=5000)
 
 class AlternativeOption(BaseModel):
     meal_name: str
@@ -460,10 +510,13 @@ class AlternativeOption(BaseModel):
 
 @router.post("/meals/alternatives", response_model=List[AlternativeOption])
 async def get_food_alternatives(request: AlternativeRequest, current_user: dict = Depends(get_current_user), db = Depends(get_database)):
+    rate_limiter.check(f"ai:{str(current_user['_id'])}", max_requests=settings.AI_RATE_LIMIT_PER_MINUTE, detail="AI rate limit exceeded. Please wait.")
     profile = await db.profiles.find_one({"user_id": str(current_user["_id"])})
+    safe_food = request.food_name.strip()[:150]
     
     prompt = f"""
-    Suggest 3 healthy food/meal alternatives for: "{request.food_name}".
+    Suggest 3 healthy food/meal alternatives for the food inside <food_input> tags.
+    <food_input>{safe_food}</food_input>
     Target Calories around: {request.target_calories if request.target_calories else 'similar to original'}.
     Dietary Preference: {profile.get('dietary_preference') if profile else 'none'}.
     Allergies: {', '.join(profile.get('allergies', [])) if profile else 'none'}.
@@ -482,17 +535,7 @@ async def get_food_alternatives(request: AlternativeRequest, current_user: dict 
     ]
     """
     
-    try:
-        client = genai.Client(api_key=settings.GEMINI_API_KEY)
-        res = client.models.generate_content(
-            model=settings.GEMINI_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json")
-        )
-        data = json.loads(res.text)
-        return data
-    except Exception as e:
-        handle_ai_error(e, "Alternatives Gen")
+    return await call_gemini_json(prompt, "Alternatives Gen")
 
 
 
@@ -502,8 +545,9 @@ async def get_workout_guidance(
     current_user: dict = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    exercise_name = payload.get("exercise_name")
-    workout_focus = payload.get("workout_focus", "General fitness")
+    rate_limiter.check(f"ai:{str(current_user['_id'])}", max_requests=settings.AI_RATE_LIMIT_PER_MINUTE, detail="AI rate limit exceeded. Please wait.")
+    exercise_name = str(payload.get("exercise_name") or "").strip()[:120]
+    workout_focus = str(payload.get("workout_focus") or "General fitness").strip()[:120]
     if not exercise_name:
         raise HTTPException(status_code=400, detail="Exercise name is required")
         
@@ -512,7 +556,8 @@ async def get_workout_guidance(
     goal = profile.get("goal", "improve fitness") if profile else "improve fitness"
     
     prompt = f"""
-    Provide workout guidance for the exercise '{exercise_name}'.
+    Provide workout guidance for the exercise inside <exercise_input> tags.
+    <exercise_input>{exercise_name}</exercise_input>
     The user's goal is: {goal}.
     The user's experience level is: {experience}.
     The workout focus is: {workout_focus}.
@@ -530,16 +575,9 @@ async def get_workout_guidance(
     """
     
     try:
-        client = genai.Client(api_key=settings.GEMINI_API_KEY)
-        res = client.models.generate_content(
-            model=settings.GEMINI_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json")
-        )
-        data = json.loads(res.text)
-        return data
-    except Exception as e:
-        # Fallback if AI fails
+        return await call_gemini_json(prompt, "Workout Guidance")
+    except Exception:
+        # Fallback if AI fails or times out
         return {
             "starting_position": f"Prepare for {exercise_name} with proper posture.",
             "execution": f"Perform {exercise_name} with controlled movement, focusing on the target muscles.",

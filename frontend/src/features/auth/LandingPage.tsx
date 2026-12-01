@@ -146,7 +146,7 @@ export default function LandingPage() {
         <section id="features" className="py-24 bg-surface">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="text-center mb-16">
-              <h2 className="text-4xl font-heading text-forest mb-4">What youâ€™ll be able to do with AuraFIT</h2>
+              <h2 className="text-4xl font-heading text-forest mb-4">What you'll be able to do with AuraFIT</h2>
               <p className="text-stone text-lg max-w-2xl mx-auto">
                 Explore the complete set of tools and features we are building to support your fitness and nutrition journey.
               </p>

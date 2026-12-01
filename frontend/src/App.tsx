@@ -1,8 +1,7 @@
-﻿import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { useAuthStore } from './store/authStore';
 import React, { useEffect, useState } from 'react';
-import api from './lib/axios';
-import axios from 'axios';
+import api, { refreshAccessToken } from './lib/axios';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import LandingPage from './features/auth/LandingPage';
@@ -50,59 +49,52 @@ function PublicRoute({ children }: { children: React.ReactNode }) {
   return isAuthenticated ? <Navigate to="/dashboard" replace /> : <>{children}</>;
 }
 
+let bootstrapAuthPromise: Promise<void> | null = null;
+
 function App() {
   const { setAuth, logout } = useAuthStore();
   const [isInitializing, setIsInitializing] = useState(true);
   const [initError, setInitError] = useState<string | null>(null);
 
   const initAuth = async () => {
-    if (import.meta.env.DEV) console.log("[DIAGNOSTIC] Auth initialization started");
+    if (useAuthStore.getState().isAuthenticated && useAuthStore.getState().accessToken) {
+      setIsInitializing(false);
+      return;
+    }
+
     setIsInitializing(true);
     setInitError(null);
-    try {
-      const baseURL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1';
-      if (import.meta.env.DEV) console.log("[DIAGNOSTIC] Attempting refresh");
-      
-      const refreshRes = await axios.post(`${baseURL}/auth/refresh`, {}, { withCredentials: true });
-      const token = refreshRes.data?.access_token;
-      
-      if (import.meta.env.DEV) console.log("[DIAGNOSTIC] Token present:", !!token);
-      
-      if (!token) {
-        throw new Error("No valid token format returned from server");
-      }
-      useAuthStore.getState().setAccessToken(token);
 
-      if (import.meta.env.DEV) console.log("[DIAGNOSTIC] Fetching /auth/me");
-      const res = await api.get('/auth/me');
-      
-      if (import.meta.env.DEV) console.log("[DIAGNOSTIC] /auth/me status:", res.status);
-      
-      if (!res.data || !res.data.id || !res.data.email) {
-        throw new Error("Invalid user data format returned from server");
-      }
-      
-      setAuth(res.data, token);
-      if (import.meta.env.DEV) console.log("[DIAGNOSTIC] Auth initialization successful");
-      
+    if (!bootstrapAuthPromise) {
+      bootstrapAuthPromise = (async () => {
+        const token = await refreshAccessToken();
+        const res = await api.get('/auth/me');
+        if (!res.data || !res.data.id || !res.data.email) {
+          throw new Error("Invalid user data format returned from server");
+        }
+        setAuth(res.data, token);
+      })();
+    }
+
+    try {
+      await bootstrapAuthPromise;
     } catch (e: any) {
-      if (import.meta.env.DEV) console.log("[DIAGNOSTIC] Auth initialization failed:", e.message);
       if (e.response && (e.response.status === 401 || e.response.status === 403)) {
-        if (import.meta.env.DEV) console.log("[DIAGNOSTIC] Clearing session due to 401/403");
         logout();
       } else {
         const errorMessage = e.response?.data?.detail || e.message || "Unable to connect to the server.";
         setInitError(`Connection failed: ${errorMessage}`);
       }
     } finally {
-      if (import.meta.env.DEV) console.log("[DIAGNOSTIC] Auth initialization ended");
+      bootstrapAuthPromise = null;
       setIsInitializing(false);
     }
   };
 
   useEffect(() => {
     initAuth();
-  }, [setAuth, logout]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (isInitializing) {
     return <div className="min-h-screen bg-cream flex items-center justify-center text-forest font-medium">Loading AuraFIT...</div>;
@@ -141,7 +133,7 @@ function App() {
               <Route path="/dashboard" element={<DashboardPlaceholder />} />
               
               {/* Main */}
-                            <Route path="/daily-overview" element={<DailyOverviewPage />} />
+              <Route path="/daily-overview" element={<DailyOverviewPage />} />
               <Route path="/plan" element={<FitnessPlanPage />} />
               
               {/* Nutrition */}

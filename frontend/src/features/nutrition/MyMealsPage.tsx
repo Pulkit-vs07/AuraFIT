@@ -6,10 +6,11 @@ import MealFormModal from './components/MealFormModal';
 
 export default function MyMealsPage() {
   const queryClient = useQueryClient();
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState(new Date().toLocaleDateString('en-CA'));
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingMeal, setEditingMeal] = useState<any>(null);
   const [activeTab, setActiveTab] = useState<'diary' | 'saved'>('diary');
+  const [feedback, setFeedback] = useState<string | null>(null);
 
   const { data: meals, isLoading } = useQuery({
     queryKey: ['meals', selectedDate],
@@ -90,7 +91,8 @@ export default function MyMealsPage() {
       queryClient.invalidateQueries({ queryKey: ['meals'] });
       queryClient.invalidateQueries({ queryKey: ['daily-summary'] });
       queryClient.invalidateQueries({ queryKey: ['today-meals'] });
-      alert("Successfully added to Today's Diary!");
+      setFeedback("Added to Today's Diary!");
+      setTimeout(() => setFeedback(null), 3500);
     }
   });
 
@@ -134,6 +136,13 @@ export default function MyMealsPage() {
         </button>
       </div>
 
+      {feedback && (
+        <div className="p-3 rounded-sm border bg-forest/10 border-forest/20 text-forest text-sm flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{feedback}</span>
+        </div>
+      )}
+
       {activeTab === 'diary' ? (
         <>
           <div className="bg-surface rounded-sm shadow-sm border border-border p-4 sm:p-6 flex flex-col md:flex-row gap-6 items-center justify-between">
@@ -170,7 +179,7 @@ export default function MyMealsPage() {
               </div>
               <div className="text-center md:text-left">
                 <div className="text-xs text-stone mb-1 uppercase tracking-wider font-semibold">Fats</div>
-                <div className="font-heading text-charcoal text-lg">{summary?.total_fats || 0}g</div>
+                <div className="font-heading text-charcoal text-lg">{summary?.total_fat || 0}g</div>
               </div>
             </div>
           </div>

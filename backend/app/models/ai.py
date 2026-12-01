@@ -21,7 +21,7 @@ class AIConversation(AIConversationBase):
     updated_at: datetime
 
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(..., min_length=1, max_length=2000)
     conversation_id: Optional[str] = None
     context_item_id: Optional[str] = None
     context_type: Optional[str] = None

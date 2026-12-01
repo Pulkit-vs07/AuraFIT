@@ -4,7 +4,7 @@ import { Calendar, Activity, Flame, Dumbbell, Target, CheckCircle2, Clock } from
 import { Link } from 'react-router-dom';
 
 export default function DailyOverviewPage() {
-  const today = new Date().toISOString().split('T')[0];
+  const today = new Date().toLocaleDateString('en-CA');
 
   const { data: profile, isLoading: isProfileLoading } = useQuery({
     queryKey: ['profile'],

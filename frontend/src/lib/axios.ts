@@ -2,12 +2,33 @@ import axios from 'axios';
 import { useAuthStore } from '../store/authStore';
 
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1',
+  baseURL: import.meta.env.VITE_API_URL || (import.meta.env.DEV ? '/api/v1' : 'http://localhost:8000/api/v1'),
   withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
   },
 });
+
+let refreshPromise: Promise<string> | null = null;
+
+export function refreshAccessToken(): Promise<string> {
+  if (!refreshPromise) {
+    refreshPromise = axios
+      .post(`${api.defaults.baseURL}/auth/refresh`, {}, { withCredentials: true })
+      .then((res) => {
+        const newAccessToken = res.data?.access_token;
+        if (!newAccessToken) {
+          throw new Error('No valid token format returned from server');
+        }
+        useAuthStore.getState().setAccessToken(newAccessToken);
+        return newAccessToken;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
 
 api.interceptors.request.use((config) => {
   const token = useAuthStore.getState().accessToken;
@@ -21,32 +42,22 @@ api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const originalRequest = error.config;
-    
-    // Check if 401 and not already retrying
-    if (error.response?.status === 401 && !originalRequest._retry) {
+
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
       originalRequest._retry = true;
-      
+
       try {
-        // Attempt to refresh
-        // No body needed if using httponly cookie
-        const res = await axios.post(`${api.defaults.baseURL}/auth/refresh`, {}, { withCredentials: true });
-        
-        const newAccessToken = res.data.access_token;
-        useAuthStore.getState().setAccessToken(newAccessToken);
-        
+        const newAccessToken = await refreshAccessToken();
         originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
         return api(originalRequest);
       } catch (refreshError) {
-        // Refresh failed, logout
-        useAuthStore.getState().logout();
         useAuthStore.getState().logout(true);
         return Promise.reject(refreshError);
       }
     }
-    
+
     return Promise.reject(error);
   }
 );
 
 export default api;
-

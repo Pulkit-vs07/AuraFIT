@@ -7,13 +7,15 @@ import ExerciseGuidanceModal from './components/ExerciseGuidanceModal';
 export default function WorkoutPlannerPage() {
   const queryClient = useQueryClient();
   const [expandedWorkouts, setExpandedWorkouts] = useState<string[]>([]);
-  const [selectedExercise, setSelectedExercise] = useState<any | null>(null);
+  const [selectedExercise, setSelectedExercise] = useState<{ exercise: any; focus?: string } | null>(null);
+  const [generatingDate, setGeneratingDate] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   
   const today = new Date();
   const upcomingDays = Array.from({ length: 7 }).map((_, i) => {
     const d = new Date(today);
     d.setDate(today.getDate() + i);
-    return d.toISOString().split('T')[0];
+    return d.toLocaleDateString('en-CA');
   });
 
   const { data: plans, isLoading } = useQuery({
@@ -26,11 +28,20 @@ export default function WorkoutPlannerPage() {
 
   const generateMutation = useMutation({
     mutationFn: async (dateStr: string) => {
+      setErrorMsg(null);
+      setGeneratingDate(dateStr);
       const res = await api.post(`/plans/workouts/generate?target_date=${dateStr}`);
       return res.data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['workout-plans'] });
+      queryClient.invalidateQueries({ queryKey: ['today-workout'] });
+    },
+    onError: (err: any) => {
+      setErrorMsg(err.response?.data?.detail || 'Failed to generate workout plan.');
+    },
+    onSettled: () => {
+      setGeneratingDate(null);
     }
   });
   
@@ -41,7 +52,9 @@ export default function WorkoutPlannerPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['workout-plans'] });
-      queryClient.invalidateQueries({ queryKey: ['workouts'] }); // Update diary
+      queryClient.invalidateQueries({ queryKey: ['today-workout'] });
+      queryClient.invalidateQueries({ queryKey: ['workouts'] });
+      queryClient.invalidateQueries({ queryKey: ['weekly-summary'] });
     }
   });
 
@@ -66,10 +79,16 @@ export default function WorkoutPlannerPage() {
         </div>
       </div>
 
+      {errorMsg && (
+        <div className="bg-terracotta/10 border border-terracotta/20 text-terracotta p-3 rounded-sm text-sm">
+          {errorMsg}
+        </div>
+      )}
+
       <div className="bg-surface border border-border rounded-sm shadow-sm overflow-hidden">
         <div className="divide-y divide-border">
           {upcomingDays.map((dateStr, i) => {
-            const dateObj = new Date(dateStr);
+            const dateObj = new Date(dateStr + 'T12:00:00');
             const isToday = i === 0;
             const plan = plans?.find((w: any) => w.date === dateStr);
             const isExpanded = expandedWorkouts.includes(dateStr);
@@ -132,10 +151,11 @@ export default function WorkoutPlannerPage() {
                                   <span className="text-stone hidden sm:inline">&bull; {ex.sets}x{ex.reps}</span>
                                </div>
                                <button 
-                                  onClick={() => setSelectedExercise(ex)}
-                                  className="text-xs font-medium text-stone hover:text-forest flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity whitespace-nowrap shrink-0 ml-2"
+                                  type="button"
+                                  onClick={() => setSelectedExercise({ exercise: ex, focus: plan.focus })}
+                                  className="text-xs font-medium text-forest/80 hover:text-forest flex items-center gap-1 opacity-90 group-hover:opacity-100 transition-opacity whitespace-nowrap shrink-0 ml-2 px-2 py-1 rounded-sm hover:bg-forest/5"
                                >
-                                  <Info className="w-3 h-3" /> Guidance
+                                  <Info className="w-3.5 h-3.5" /> Guidance
                                </button>
                             </div>
                           ))}
@@ -177,7 +197,7 @@ export default function WorkoutPlannerPage() {
                       disabled={generateMutation.isPending}
                       className="text-sm font-medium bg-background border border-border text-charcoal hover:text-forest hover:border-forest/30 px-3 py-1.5 rounded-sm transition-colors flex items-center gap-1 disabled:opacity-50 w-full sm:w-auto justify-center"
                     >
-                      <RefreshCw className={`w-3 h-3 ${generateMutation.isPending ? 'animate-spin' : ''}`} /> Generate
+                      <RefreshCw className={`w-3 h-3 ${generatingDate === dateStr ? 'animate-spin' : ''}`} /> {generatingDate === dateStr ? 'Generating...' : 'Generate'}
                     </button>
                   </div>
                 )}
@@ -188,7 +208,8 @@ export default function WorkoutPlannerPage() {
       </div>
 
       <ExerciseGuidanceModal 
-        exercise={selectedExercise} 
+        exercise={selectedExercise?.exercise || null} 
+        workoutFocus={selectedExercise?.focus}
         onClose={() => setSelectedExercise(null)} 
       />
     </div>

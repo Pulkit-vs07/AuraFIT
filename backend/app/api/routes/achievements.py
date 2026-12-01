@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 from typing import List, Dict, Any
 from datetime import datetime, timezone
+from bson import ObjectId
 from app.db.mongodb import get_database
 from app.api.dependencies import get_current_user
 from app.models.domain import AchievementResponse
@@ -16,7 +17,7 @@ ACHIEVEMENTS_DEF = [
 @router.get("/", response_model=List[AchievementResponse])
 async def get_achievements(current_user: dict = Depends(get_current_user), db=Depends(get_database)):
     user_id = str(current_user["_id"])
-    achievements = await db.achievements.find({"user_id": user_id}).to_list(length=None)
+    achievements = await db.achievements.find({"user_id": user_id}).to_list(length=100)
     
     result = []
     for a in achievements:
@@ -37,9 +38,13 @@ async def evaluate_achievements(current_user: dict = Depends(get_current_user), 
     now = datetime.now(timezone.utc)
     
     # Existing
-    existing_cursor = await db.achievements.find({"user_id": user_id}).to_list(length=None)
+    existing_cursor = await db.achievements.find({"user_id": user_id}).to_list(length=100)
     existing_keys = {a["key"] for a in existing_cursor}
     
+    uid_candidates = [user_id]
+    if ObjectId.is_valid(user_id):
+        uid_candidates.append(ObjectId(user_id))
+
     # Checks
     if "first_workout" not in existing_keys:
         workout_count = await db.workouts.count_documents({"user_id": user_id})
@@ -47,7 +52,7 @@ async def evaluate_achievements(current_user: dict = Depends(get_current_user), 
             newly_earned.append(ACHIEVEMENTS_DEF[0])
             
     if "first_meal" not in existing_keys:
-        meal_count = await db.meals.count_documents({"user_id": user_id})
+        meal_count = await db.meals.count_documents({"user_id": {"$in": uid_candidates}})
         if meal_count >= 1:
             newly_earned.append(ACHIEVEMENTS_DEF[1])
             

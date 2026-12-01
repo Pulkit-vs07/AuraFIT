@@ -1,7 +1,8 @@
 ﻿import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import api from '../../lib/axios';
-import { Search, Activity, Filter, X, ChevronDown, ChevronUp } from 'lucide-react';
+import { Search, Activity, Filter, X, ChevronDown, ChevronUp, Info } from 'lucide-react';
+import ExerciseGuidanceModal from './components/ExerciseGuidanceModal';
 
 export default function ExerciseLibraryPage() {
   const [search, setSearch] = useState('');
@@ -10,7 +11,8 @@ export default function ExerciseLibraryPage() {
   const [difficulty, setDifficulty] = useState('');
   const [page, setPage] = useState(1);
   const [showFilters, setShowFilters] = useState(false);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [expandedIds, setExpandedIds] = useState<string[]>([]);
+  const [guidanceExercise, setGuidanceExercise] = useState<any | null>(null);
   
   const [appliedSearch, setAppliedSearch] = useState('');
   
@@ -50,7 +52,7 @@ export default function ExerciseLibraryPage() {
   });
 
   const toggleExpand = (id: string) => {
-    setExpandedId(expandedId === id ? null : id);
+    setExpandedIds(prev => prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]);
   };
 
   return (
@@ -148,11 +150,15 @@ export default function ExerciseLibraryPage() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-            {data?.items.map((ex: any) => (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8 items-start">
+            {data?.items.map((ex: any) => {
+              const isExpanded = expandedIds.includes(ex.id);
+              return (
               <div key={ex.id} className="bg-surface border border-border rounded-sm shadow-sm hover:shadow-md transition-shadow">
-                <div 
-                  className="p-6 cursor-pointer"
+                <button
+                  type="button"
+                  aria-expanded={isExpanded}
+                  className="w-full text-left p-6 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest rounded-sm"
                   onClick={() => toggleExpand(ex.id)}
                 >
                   <div className="flex justify-between items-start mb-2">
@@ -160,10 +166,10 @@ export default function ExerciseLibraryPage() {
                       <span className="text-xs font-semibold uppercase tracking-wider text-stone mb-1 block">{ex.category} • {ex.difficulty}</span>
                       <h3 className="text-xl font-heading text-forest">{ex.name}</h3>
                     </div>
-                    {expandedId === ex.id ? (
-                      <ChevronUp className="w-5 h-5 text-stone" />
+                    {isExpanded ? (
+                      <ChevronUp className="w-5 h-5 text-stone shrink-0" />
                     ) : (
-                      <ChevronDown className="w-5 h-5 text-stone" />
+                      <ChevronDown className="w-5 h-5 text-stone shrink-0" />
                     )}
                   </div>
                   
@@ -177,10 +183,10 @@ export default function ExerciseLibraryPage() {
                       Equipment: {ex.equipment}
                     </span>
                   </div>
-                </div>
+                </button>
 
-                {expandedId === ex.id && (
-                  <div className="px-6 pb-6 pt-2 border-t border-border bg-stone/5 fade-in">
+                {isExpanded && (
+                  <div className="px-6 pb-6 pt-4 border-t border-border bg-stone/5 fade-in">
                     <div className="mb-4">
                       <h4 className="text-sm font-semibold text-forest mb-2 uppercase tracking-wider">Instructions</h4>
                       <ol className="list-decimal pl-5 space-y-1 text-sm text-charcoal">
@@ -217,10 +223,33 @@ export default function ExerciseLibraryPage() {
                         <p className="text-sm text-terracotta/90">{ex.safety_notes}</p>
                       </div>
                     )}
+
+                    <div className="mt-4 pt-3 border-t border-border flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setGuidanceExercise({
+                          exercise_name: ex.name,
+                          sets: ex.sets_recommendation || 3,
+                          reps: ex.reps_recommendation || 10,
+                          rest: 60,
+                          guidance: ex.instructions?.length ? {
+                            starting_position: ex.description,
+                            execution: ex.instructions.join(' '),
+                            breathing: 'Inhale during the lowering phase, exhale during exertion.',
+                            common_mistakes: 'Rushing the movement or using improper posture.',
+                            safety: ex.safety_notes || 'Stop if you feel sharp pain or discomfort.'
+                          } : undefined
+                        })}
+                        className="text-xs font-medium text-forest border border-forest/30 bg-forest/5 px-3 py-1.5 rounded-sm hover:bg-forest/10 transition-colors flex items-center gap-1.5"
+                      >
+                        <Info className="w-3.5 h-3.5" /> Workout Guidance
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
           
           {/* Pagination */}
@@ -245,6 +274,11 @@ export default function ExerciseLibraryPage() {
           )}
         </>
       )}
+
+      <ExerciseGuidanceModal
+        exercise={guidanceExercise}
+        onClose={() => setGuidanceExercise(null)}
+      />
     </div>
   );
 }

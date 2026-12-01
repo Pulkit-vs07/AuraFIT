@@ -1,4 +1,5 @@
-﻿from typing import Dict, Any, List
+﻿import re
+from typing import Dict, Any, List
 from bson import ObjectId
 
 async def search_foods_tool(db, args: Dict[str, Any], user_context: Dict[str, Any]) -> Dict[str, Any]:
@@ -7,7 +8,7 @@ async def search_foods_tool(db, args: Dict[str, Any], user_context: Dict[str, An
     
     query = {"is_active": True}
     if search:
-        query["name"] = {"$regex": search, "$options": "i"}
+        query["name"] = {"$regex": re.escape(str(search)[:100]), "$options": "i"}
     if category:
         query["category"] = category
         
@@ -118,11 +119,11 @@ async def search_exercises_tool(db, args: Dict[str, Any], user_context: Dict[str
     
     query = {"is_active": True}
     if search:
-        query["name"] = {"$regex": search, "$options": "i"}
+        query["name"] = {"$regex": re.escape(str(search)[:100]), "$options": "i"}
     if muscle:
-        query["primary_muscle"] = {"$regex": muscle, "$options": "i"}
+        query["primary_muscle"] = {"$regex": re.escape(str(muscle)[:100]), "$options": "i"}
     if equipment:
-        query["equipment"] = {"$regex": equipment, "$options": "i"}
+        query["equipment"] = {"$regex": re.escape(str(equipment)[:100]), "$options": "i"}
         
     exercises = await db.exercises.find(query).limit(5).to_list(length=5)
     
@@ -194,7 +195,10 @@ async def get_current_plan_tool(db, args: Dict[str, Any], user_context: Dict[str
     if not user_id:
         return {"error": "User ID not found in context"}
         
-    recent_meals = await db.meals.find({"user_id": ObjectId(user_id)}).sort("created_at", -1).limit(10).to_list(length=10)
+    uid_candidates = [user_id]
+    if ObjectId.is_valid(user_id):
+        uid_candidates.append(ObjectId(user_id))
+    recent_meals = await db.meals.find({"user_id": {"$in": uid_candidates}}).sort("created_at", -1).limit(10).to_list(length=10)
     
     results = []
     for m in recent_meals:
@@ -213,7 +217,10 @@ async def replace_food_in_plan_tool(db, args: Dict[str, Any], user_id: str) -> D
     if not ObjectId.is_valid(meal_id) or not ObjectId.is_valid(new_food_id):
         return {"error": "Invalid IDs"}
         
-    meal = await db.meals.find_one({"_id": ObjectId(meal_id), "user_id": ObjectId(user_id)})
+    uid_candidates = [user_id]
+    if ObjectId.is_valid(user_id):
+        uid_candidates.append(ObjectId(user_id))
+    meal = await db.meals.find_one({"_id": ObjectId(meal_id), "user_id": {"$in": uid_candidates}})
     if not meal:
         return {"error": "Meal not found or not owned by user"}
         

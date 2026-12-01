@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { NavLink, Outlet, useNavigate, Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { 
   LayoutDashboard, Calendar, FileText, Utensils, BookOpen, Apple,
   ShoppingCart, PlayCircle, Library, TrendingUp, Scale, 
   CheckSquare, MessageSquare, Search, HelpCircle, User, 
-  Settings, Bell, LogOut, Menu, X, Leaf, ClipboardList, Target
+  Settings, Bell, LogOut, Menu, X, Leaf, ClipboardList, Target, Check
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import api from '../../lib/axios';
@@ -44,7 +45,6 @@ const NAV_GROUPS = [
     items: [
       { name: 'My Goals', path: '/goals', icon: Target },
       { name: 'Progress & Measurements', path: '/progress', icon: Scale },
-      { name: 'Habit Tracking', path: '/habits', icon: CheckSquare },
       { name: 'Weekly Insights', path: '/insights', icon: TrendingUp },
     ]
   },
@@ -68,8 +68,98 @@ const NAV_GROUPS = [
 export default function AppShell() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [dismissedIds, setDismissedIds] = useState<string[]>(() => {
+    try {
+      const saved = sessionStorage.getItem('aurafit_dismissed_notifications');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const notifRef = useRef<HTMLDivElement>(null);
+
+  const dismissNotificationIds = (ids: string[]) => {
+    setDismissedIds(prev => {
+      const next = Array.from(new Set([...prev, ...ids]));
+      try {
+        sessionStorage.setItem('aurafit_dismissed_notifications', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
   const { user, logout } = useAuthStore();
   const navigate = useNavigate();
+
+  const today = new Date().toLocaleDateString('en-CA');
+  const tzOffset = -new Date().getTimezoneOffset();
+
+  const { data: dailySummary } = useQuery({
+    queryKey: ['daily-summary', today],
+    queryFn: async () => {
+      const res = await api.get(`/nutrition/daily-summary?date=${today}&tz_offset_minutes=${tzOffset}`);
+      return res.data;
+    },
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const { data: todayWorkout } = useQuery({
+    queryKey: ['today-workout'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/plans/workouts/today');
+        return res.data;
+      } catch (e: any) {
+        if (e.response?.status === 404) return null;
+        throw e;
+      }
+    },
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  // Build real, actionable notifications strictly from live user state (no dummy items)
+  const notifications: { id: string; title: string; description: string; path: string }[] = [];
+  if (todayWorkout && todayWorkout.status !== 'completed') {
+    notifications.push({
+      id: `workout-${todayWorkout.id}`,
+      title: `Today's Workout Ready: ${todayWorkout.workout_title}`,
+      description: `${todayWorkout.exercises?.length || 0} exercises scheduled`,
+      path: '/workout/today',
+    });
+  }
+  if (dailySummary && dailySummary.meal_count === 0) {
+    notifications.push({
+      id: `meals-${today}`,
+      title: 'No meals logged today',
+      description: 'Open Meal Planner or log a meal in My Meals',
+      path: '/meal-planner',
+    });
+  }
+
+  const unreadNotifications = notifications.filter(n => !dismissedIds.includes(n.id));
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNotifOpen(false);
+    };
+    if (notifOpen) {
+      document.addEventListener('mousedown', handleClickOutside);
+      document.addEventListener('keydown', handleEscape);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [notifOpen]);
 
   const handleLogout = async () => {
     try {
@@ -95,12 +185,12 @@ export default function AppShell() {
 
       {/* Sidebar */}
       <aside 
-        className={`fixed inset-y-0 left-0 z-50 bg-oat border-r border-forest/10 flex flex-col h-full transition-all duration-300 ease-in-out shrink-0
+        className={`fixed inset-y-0 left-0 z-50 bg-surface border-r border-forest/10 flex flex-col h-full transition-all duration-300 ease-in-out shrink-0
           ${sidebarOpen ? 'translate-x-0 w-72' : '-translate-x-full w-72'} 
           ${desktopSidebarOpen ? 'lg:translate-x-0 lg:static lg:w-72' : 'lg:-translate-x-full lg:absolute lg:w-0 lg:overflow-hidden lg:opacity-0'}
         `}
       >
-        <div className="h-16 flex items-center justify-between px-6 border-b border-forest/10 bg-oat shrink-0">
+        <div className="h-16 flex items-center justify-between px-6 border-b border-forest/10 bg-surface shrink-0">
           <Link to="/dashboard" className="flex items-center gap-2 outline-none group">
             <Leaf className="text-forest w-6 h-6 transition-transform group-hover:scale-110" />
             <span className="text-2xl font-heading font-semibold text-forest">AuraFIT</span>
@@ -164,7 +254,7 @@ export default function AppShell() {
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden transition-all duration-300">
         
         {/* Topbar */}
-        <header className="h-16 bg-cream border-b border-forest/10 flex items-center justify-between px-4 sm:px-6 lg:px-8 shrink-0 z-10 relative shadow-sm transition-all duration-300">
+        <header className="h-16 bg-cream border-b border-forest/10 flex items-center justify-between px-4 sm:px-6 lg:px-8 shrink-0 z-30 relative shadow-sm transition-all duration-300">
           <div className="flex items-center">
             <button
               onClick={() => setSidebarOpen(true)}
@@ -187,10 +277,70 @@ export default function AppShell() {
             </h2>
           </div>
           <div className="flex items-center gap-4">
-            <button className="text-stone hover:text-forest transition-colors relative">
-              <Bell className="w-5 h-5" />
-              <span className="absolute top-0 right-0 w-2 h-2 bg-terracotta rounded-full"></span>
-            </button>
+            <div className="relative" ref={notifRef}>
+              <button
+                type="button"
+                onClick={() => setNotifOpen(prev => !prev)}
+                aria-label="Notifications"
+                aria-expanded={notifOpen}
+                className="p-1.5 text-stone hover:text-forest transition-colors relative rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest"
+              >
+                <Bell className="w-5 h-5" />
+                {unreadNotifications.length > 0 && (
+                  <span className="absolute top-1 right-1 w-2 h-2 bg-terracotta rounded-full" aria-hidden="true"></span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <div
+                  role="dialog"
+                  aria-label="Notifications"
+                  className="fixed inset-x-4 top-16 sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-80 bg-surface border border-border rounded-sm shadow-lg z-50 overflow-hidden fade-in"
+                >
+                  <div className="px-4 py-3 border-b border-border bg-cream flex items-center justify-between">
+                    <span className="text-sm font-semibold text-forest">Notifications</span>
+                    {unreadNotifications.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => dismissNotificationIds(notifications.map(n => n.id))}
+                        className="text-xs text-stone hover:text-forest flex items-center gap-1"
+                      >
+                        <Check className="w-3 h-3" /> Mark all read
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-72 overflow-y-auto divide-y divide-border">
+                    {notifications.length === 0 ? (
+                      <div className="p-6 text-center text-sm text-stone">
+                        You're all caught up! No new notifications.
+                      </div>
+                    ) : (
+                      notifications.map((n) => {
+                        const isUnread = !dismissedIds.includes(n.id);
+                        return (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => {
+                              dismissNotificationIds([n.id]);
+                              setNotifOpen(false);
+                              navigate(n.path);
+                            }}
+                            className={`w-full text-left px-4 py-3 hover:bg-background transition-colors flex items-start gap-2.5 ${isUnread ? 'bg-forest/5' : ''}`}
+                          >
+                            {isUnread && <span className="w-2 h-2 rounded-full bg-terracotta mt-1.5 shrink-0" />}
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium text-charcoal leading-snug">{n.title}</p>
+                              <p className="text-xs text-stone mt-0.5">{n.description}</p>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
             <Link 
               to="/profile" 
               className="w-8 h-8 rounded-full bg-forest text-cream flex items-center justify-center font-medium text-sm hover:ring-2 hover:ring-forest hover:ring-offset-2 transition-all outline-none"
